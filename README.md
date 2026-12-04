@@ -16,7 +16,7 @@ flowchart LR
   W2[Worker 2] --> DB
 ```
 
-A worker reserves an execution slot before locking a due workflow to claim an eligible step. It commits the lease before dispatching the action on a Java 21 virtual thread and records the result in a separate transaction. Independent branches can overlap on the same worker or across workers.
+A worker reserves an execution slot and starts a Java 21 virtual thread before claiming an eligible step. That thread commits the lease before running the action and records the result in a separate transaction. Independent branches can overlap on the same worker or across workers.
 
 Each worker defaults to 10 concurrent attempts. Set the Spring property `workflow.worker.max-concurrent-executions` or the environment variable `WORKFLOW_WORKER_MAX_CONCURRENT_EXECUTIONS` to a positive integer. Compose passes the environment variable through to both workers. The limit applies per worker and includes attempts waiting to record their result.
 
@@ -59,6 +59,12 @@ In Grafana at `http://localhost:3000`, open **Explore**, choose **Workflow logs*
 
 Run `powershell -File test/smoke.ps1` after the API and workers start. It checks sequential dependency ordering, overlapping branches, retry counts, failure propagation, and manual retry lineage. To require the parallel example to span distinct workers, set `WORKFLOW_WORKER_MAX_CONCURRENT_EXECUTIONS=1` before starting both workers and pass `-RequireDistinctWorkers` to the smoke or observability script.
 
-For worker loss, submit `examples/recovery.json`. While its first attempt is running, map the hostname portion of `workerId` to a container using `docker compose ps` and `docker inspect`, then kill that worker with `docker compose kill <service>`. The surviving worker should record a lease expiry and complete the second attempt. Restart the stopped worker with `docker compose start <service>`.
+### Worker shutdown and failure
+
+The worker stops admitting claims and drains accepted work for up to 15 seconds. Configure the wait with the Spring property `workflow.worker.shutdown-timeout-seconds` or the environment variable `WORKFLOW_WORKER_SHUTDOWN_TIMEOUT_SECONDS`. Both Compose workers have a 25-second stop grace period. The worker drains before Spring destroys the database pool and closes the optional OpenTelemetry SDK. The SDK gets up to five seconds to flush. If you increase the drain timeout substantially, increase the Compose grace period to leave time for that flush and the rest of Spring shutdown.
+
+1. Submit `examples/recovery.json`. While attempt 1 is `RUNNING`, find its worker using the hostname portion of `workerId` and `docker compose ps` or `docker inspect`.
+2. Run `docker compose stop <worker-service>` before the step completes. The run should reach `COMPLETED` with one successful attempt by the stopped worker. Restart it with `docker compose start <worker-service>`.
+3. Submit the example again. While its first attempt is running, use `docker compose kill <worker-service>` to stop that worker abruptly. The surviving worker should record `Worker lease expired` for attempt 1 and complete attempt 2. Restart the stopped worker after the check.
 
 For partition recovery, disconnect the executing worker from the Compose network before it finishes using `docker network disconnect <network> <container>`. Reconnect it with `docker network connect <network> <container>` after the other worker recovers the run. Check that the expired attempt has an error and the second attempt completed. For persistence, bring the stack down and up again without removing volumes, then query the same run ID.

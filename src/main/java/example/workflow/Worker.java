@@ -5,71 +5,138 @@ import static example.workflow.Workflow.*;
 import io.opentelemetry.api.trace.Span;
 import io.opentelemetry.api.trace.StatusCode;
 import io.opentelemetry.context.Scope;
-import jakarta.annotation.PreDestroy;
+import java.time.Duration;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.Semaphore;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Profile;
+import org.springframework.context.SmartLifecycle;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
 @Profile("worker")
 @Component
-class Worker {
+class Worker implements SmartLifecycle {
     private static final Logger log = LoggerFactory.getLogger(Worker.class);
     private final WorkflowStore store;
     private final ExecutorService executor;
     private final Semaphore capacity;
+    private final Duration shutdownTimeout;
+    private final AtomicBoolean running = new AtomicBoolean();
     private final String id = System.getenv().getOrDefault("HOSTNAME", "worker") + "/" + UUID.randomUUID();
 
     @Autowired
-    Worker(WorkflowStore store, @Value("${workflow.worker.max-concurrent-executions:10}") int maxConcurrentExecutions) {
-        this(store, maxConcurrentExecutions, Executors.newVirtualThreadPerTaskExecutor());
+    Worker(WorkflowStore store,
+           @Value("${workflow.worker.max-concurrent-executions}") int maxConcurrentExecutions,
+           @Value("${workflow.worker.shutdown-timeout-seconds}") int shutdownTimeoutSeconds) {
+        this(store, maxConcurrentExecutions, Duration.ofSeconds(shutdownTimeoutSeconds),
+                Executors.newVirtualThreadPerTaskExecutor());
     }
 
-    Worker(WorkflowStore store, int maxConcurrentExecutions, ExecutorService executor) {
+    Worker(WorkflowStore store, int maxConcurrentExecutions, Duration shutdownTimeout, ExecutorService executor) {
         if (maxConcurrentExecutions < 1) {
             throw new IllegalArgumentException("workflow.worker.max-concurrent-executions must be positive");
+        }
+        if (shutdownTimeout.isNegative() || shutdownTimeout.isZero()) {
+            throw new IllegalArgumentException("workflow.worker.shutdown-timeout-seconds must be positive");
         }
         this.store = store;
         this.executor = executor;
         this.capacity = new Semaphore(maxConcurrentExecutions);
+        this.shutdownTimeout = shutdownTimeout;
     }
 
     @Scheduled(fixedDelay = 200)
     void poll() {
-        while (!executor.isShutdown() && capacity.tryAcquire()) {
+        while (running.get() && capacity.tryAcquire()) {
+            var claimed = new CompletableFuture<Boolean>();
             boolean dispatched = false;
             try {
-                Claim claim = store.claim(id).orElse(null);
-                if (claim == null) {
-                    return;
-                }
-                executor.execute(() -> {
-                    try {
-                        execute(claim);
-                    } finally {
-                        capacity.release();
-                    }
-                });
+                // Submit before touching the database so shutdown can never strand a claim at submission.
+                executor.execute(() -> claimAndExecute(claimed));
                 dispatched = true;
+            } catch (RejectedExecutionException ex) {
+                if (running.get()) throw ex;
+                return;
             } finally {
                 // After submission, the task owns the permit.
                 if (!dispatched) {
                     capacity.release();
                 }
             }
+            if (!awaitClaim(claimed)) return;
         }
     }
 
-    @PreDestroy
-    void shutdown() {
-        executor.shutdownNow();
+    private void claimAndExecute(CompletableFuture<Boolean> claimed) {
+        try {
+            if (!running.get()) return;
+            Claim claim = store.claim(id).orElse(null);
+            if (claim != null) {
+                claimed.complete(true);
+                execute(claim);
+            }
+        } catch (RuntimeException | Error ex) {
+            if (!claimed.completeExceptionally(ex)) throw ex;
+        } finally {
+            capacity.release();
+            claimed.complete(false);
+        }
+    }
+
+    private boolean awaitClaim(CompletableFuture<Boolean> claimed) {
+        try {
+            return claimed.get();
+        } catch (InterruptedException ex) {
+            Thread.currentThread().interrupt();
+            return false;
+        } catch (ExecutionException ex) {
+            if (ex.getCause() instanceof RuntimeException failure) throw failure;
+            throw (Error) ex.getCause();
+        }
+    }
+
+    @Override
+    public void start() {
+        if (!executor.isShutdown()) running.set(true);
+    }
+
+    @Override
+    public boolean isRunning() {
+        return running.get();
+    }
+
+    @Override
+    public void stop() {
+        if (!running.getAndSet(false)) return;
+        executor.shutdown();
+        long deadline = System.nanoTime() + shutdownTimeout.toNanos();
+        boolean interrupted = false;
+        try {
+            while (true) {
+                try {
+                    if (!executor.awaitTermination(Math.max(0, deadline - System.nanoTime()), TimeUnit.NANOSECONDS)) {
+                        log.warn("Worker shutdown exceeded {}, interrupting remaining work", shutdownTimeout);
+                        executor.shutdownNow();
+                    }
+                    return;
+                } catch (InterruptedException ex) {
+                    interrupted = true;
+                }
+            }
+        } finally {
+            if (interrupted) Thread.currentThread().interrupt();
+        }
     }
 
     private void execute(Claim claim) {

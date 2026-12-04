@@ -1,32 +1,21 @@
-x-monitored: &monitored
-  image: takehome-workflow:monitored
-  build:
-    target: monitored
-
 x-otel: &otel
-  JAVA_TOOL_OPTIONS: -javaagent:/app/otel-agent.jar
+  SPRING_PROFILES_INCLUDE: observability
   OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4318
   OTEL_EXPORTER_OTLP_PROTOCOL: http/protobuf
   OTEL_TRACES_EXPORTER: otlp
   OTEL_LOGS_EXPORTER: otlp
   OTEL_METRICS_EXPORTER: none
-  OTEL_INSTRUMENTATION_LOGBACK_APPENDER_ENABLED: "true"
-  OTEL_INSTRUMENTATION_COMMON_DEFAULT_ENABLED: "false"
-  OTEL_INSTRUMENTATION_OPENTELEMETRY_API_ENABLED: "true"
 
 services:
   api:
-    <<: *monitored
     environment:
       <<: *otel
       OTEL_SERVICE_NAME: workflow-api
   worker-1:
-    <<: *monitored
     environment:
       <<: *otel
       OTEL_SERVICE_NAME: workflow-worker-1
   worker-2:
-    <<: *monitored
     environment:
       <<: *otel
       OTEL_SERVICE_NAME: workflow-worker-2

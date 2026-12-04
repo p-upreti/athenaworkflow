@@ -34,13 +34,16 @@ services:
     ports: ["127.0.0.1:8080:8080"]
   worker-1:
     <<: *app
+    stop_grace_period: 25s
     environment: &worker
       <<: *database
       SPRING_PROFILES_ACTIVE: worker
       WORKFLOW_WORKER_MAX_CONCURRENT_EXECUTIONS: ${WORKFLOW_WORKER_MAX_CONCURRENT_EXECUTIONS:-10}
+      WORKFLOW_WORKER_SHUTDOWN_TIMEOUT_SECONDS: ${WORKFLOW_WORKER_SHUTDOWN_TIMEOUT_SECONDS:-15}
       SPRING_MAIN_WEB_APPLICATION_TYPE: none
   worker-2:
     <<: *app
+    stop_grace_period: 25s
     environment: *worker
 volumes:
   workflow-data:
