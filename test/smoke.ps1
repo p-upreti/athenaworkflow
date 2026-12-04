@@ -1,4 +1,4 @@
-param([string]$BaseUrl = 'http://localhost:8080')
+param([string]$BaseUrl = 'http://localhost:8080', [switch]$RequireDistinctWorkers)
 $ErrorActionPreference = 'Stop'
 
 function Assert($Condition, [string]$Message) {
@@ -32,7 +32,9 @@ $run = Wait-Run (Submit 'parallel').id 'COMPLETED'
 $process = $run.steps.process.attempts[0]
 $validate = $run.steps.validate.attempts[0]
 $join = $run.steps.aggregate.attempts[0]
-Assert ($process.workerId -ne $validate.workerId) 'Branches ran on the same worker'
+if ($RequireDistinctWorkers) {
+    Assert ($process.workerId -ne $validate.workerId) 'Branches ran on the same worker'
+}
 Assert (([datetimeoffset]$process.startedAt -lt [datetimeoffset]$validate.endedAt) -and
     ([datetimeoffset]$validate.startedAt -lt [datetimeoffset]$process.endedAt)) 'Branches did not overlap'
 Assert (([datetimeoffset]$join.startedAt -ge [datetimeoffset]$process.endedAt) -and

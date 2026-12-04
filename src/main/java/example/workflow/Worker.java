@@ -5,9 +5,15 @@ import static example.workflow.Workflow.*;
 import io.opentelemetry.api.trace.Span;
 import io.opentelemetry.api.trace.StatusCode;
 import io.opentelemetry.context.Scope;
+import jakarta.annotation.PreDestroy;
 import java.util.UUID;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Semaphore;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Profile;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
@@ -17,15 +23,53 @@ import org.springframework.stereotype.Component;
 class Worker {
     private static final Logger log = LoggerFactory.getLogger(Worker.class);
     private final WorkflowStore store;
+    private final ExecutorService executor;
+    private final Semaphore capacity;
     private final String id = System.getenv().getOrDefault("HOSTNAME", "worker") + "/" + UUID.randomUUID();
 
-    Worker(WorkflowStore store) {
+    @Autowired
+    Worker(WorkflowStore store, @Value("${workflow.worker.max-concurrent-executions:10}") int maxConcurrentExecutions) {
+        this(store, maxConcurrentExecutions, Executors.newVirtualThreadPerTaskExecutor());
+    }
+
+    Worker(WorkflowStore store, int maxConcurrentExecutions, ExecutorService executor) {
+        if (maxConcurrentExecutions < 1) {
+            throw new IllegalArgumentException("workflow.worker.max-concurrent-executions must be positive");
+        }
         this.store = store;
+        this.executor = executor;
+        this.capacity = new Semaphore(maxConcurrentExecutions);
     }
 
     @Scheduled(fixedDelay = 200)
     void poll() {
-        store.claim(id).ifPresent(this::execute);
+        while (!executor.isShutdown() && capacity.tryAcquire()) {
+            boolean dispatched = false;
+            try {
+                Claim claim = store.claim(id).orElse(null);
+                if (claim == null) {
+                    return;
+                }
+                executor.execute(() -> {
+                    try {
+                        execute(claim);
+                    } finally {
+                        capacity.release();
+                    }
+                });
+                dispatched = true;
+            } finally {
+                // After submission, the task owns the permit.
+                if (!dispatched) {
+                    capacity.release();
+                }
+            }
+        }
+    }
+
+    @PreDestroy
+    void shutdown() {
+        executor.shutdownNow();
     }
 
     private void execute(Claim claim) {
@@ -44,7 +88,6 @@ class Worker {
                 WorkflowTelemetry.log(log.atError().setCause(ex), claim.runId(), claim.node().id(),
                         claim.attempt(), "EXECUTION_ERROR");
             }
-            throw ex;
         } finally {
             span.end();
         }

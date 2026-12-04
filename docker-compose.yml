@@ -37,6 +37,7 @@ services:
     environment: &worker
       <<: *database
       SPRING_PROFILES_ACTIVE: worker
+      WORKFLOW_WORKER_MAX_CONCURRENT_EXECUTIONS: ${WORKFLOW_WORKER_MAX_CONCURRENT_EXECUTIONS:-10}
       SPRING_MAIN_WEB_APPLICATION_TYPE: none
   worker-2:
     <<: *app

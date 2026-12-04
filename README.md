@@ -16,7 +16,9 @@ flowchart LR
   W2[Worker 2] --> DB
 ```
 
-A worker briefly locks a due workflow to claim an eligible step. It commits the lease before executing the action and records the result in a separate transaction. Independent branches can execute on different workers.
+A worker reserves an execution slot before locking a due workflow to claim an eligible step. It commits the lease before dispatching the action on a Java 21 virtual thread and records the result in a separate transaction. Independent branches can overlap on the same worker or across workers.
+
+Each worker defaults to 10 concurrent attempts. Set the Spring property `workflow.worker.max-concurrent-executions` or the environment variable `WORKFLOW_WORKER_MAX_CONCURRENT_EXECUTIONS` to a positive integer. Compose passes the environment variable through to both workers. The limit applies per worker and includes attempts waiting to record their result.
 
 ## Usage
 
@@ -55,7 +57,7 @@ In Grafana at `http://localhost:3000`, open **Explore**, choose **Workflow logs*
 
 ### Workflow checks
 
-Run `powershell -File test/smoke.ps1` after the API and both workers start. It checks sequential dependency ordering, overlapping branches on different workers, retry counts, failure propagation, and manual retry lineage.
+Run `powershell -File test/smoke.ps1` after the API and workers start. It checks sequential dependency ordering, overlapping branches, retry counts, failure propagation, and manual retry lineage. To require the parallel example to span distinct workers, set `WORKFLOW_WORKER_MAX_CONCURRENT_EXECUTIONS=1` before starting both workers and pass `-RequireDistinctWorkers` to the smoke or observability script.
 
 For worker loss, submit `examples/recovery.json`. While its first attempt is running, map the hostname portion of `workerId` to a container using `docker compose ps` and `docker inspect`, then kill that worker with `docker compose kill <service>`. The surviving worker should record a lease expiry and complete the second attempt. Restart the stopped worker with `docker compose start <service>`.
 

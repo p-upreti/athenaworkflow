@@ -1,3 +1,5 @@
+param([switch]$RequireDistinctWorkers)
+
 $ErrorActionPreference = 'Stop'
 $api = 'http://127.0.0.1:8080'
 $zipkin = 'http://127.0.0.1:9411'
@@ -49,7 +51,9 @@ foreach ($step in @('fetch', 'process', 'validate', 'aggregate', 'publish')) {
 }
 $process = $attempts | Where-Object { $_.tags.'workflow.step.id' -eq 'process' }
 $validate = $attempts | Where-Object { $_.tags.'workflow.step.id' -eq 'validate' }
-Assert ($process.localEndpoint.serviceName -ne $validate.localEndpoint.serviceName) 'Expected two workers'
+if ($RequireDistinctWorkers) {
+    Assert ($process.localEndpoint.serviceName -ne $validate.localEndpoint.serviceName) 'Expected two workers'
+}
 Assert (($process.timestamp -lt ($validate.timestamp + $validate.duration)) -and
         ($validate.timestamp -lt ($process.timestamp + $process.duration))) 'Parallel spans did not overlap'
 $link = $field.url.Replace('${__value.raw}', [string]$root.traceId)

@@ -9,7 +9,12 @@ import static org.mockito.Mockito.*;
 import com.fasterxml.jackson.databind.node.JsonNodeFactory;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.TimeUnit;
 import java.util.stream.Stream;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
@@ -17,21 +22,32 @@ import org.junit.jupiter.params.provider.MethodSource;
 
 class WorkerTest {
     private final WorkflowStore store = mock(WorkflowStore.class);
-    private final Worker worker = new Worker(store);
+    private final ExecutorService executor = mock(ExecutorService.class);
+    private final Worker worker = new Worker(store, 1, executor);
+
+    @BeforeEach
+    void runSubmittedTasksInlineForOutcomeAssertions() {
+        doAnswer(invocation -> {
+            invocation.getArgument(0, Runnable.class).run();
+            return null;
+        }).when(executor).execute(any(Runnable.class));
+    }
 
     @Test
     void idlePollDoesNotAttemptCompletion() {
         when(store.claim(anyString())).thenReturn(Optional.empty());
         worker.poll();
-        verify(store).claim(anyString());
+        worker.poll();
+        verify(store, times(2)).claim(anyString());
         verifyNoMoreInteractions(store);
+        verify(executor, never()).execute(any(Runnable.class));
     }
 
     @ParameterizedTest
     @MethodSource("outcomes")
     void reportsActionOutcome(Action action, int attempt, String error) {
         Claim claim = claim(action, attempt);
-        when(store.claim(anyString())).thenReturn(Optional.of(claim));
+        when(store.claim(anyString())).thenReturn(Optional.of(claim)).thenReturn(Optional.empty());
         when(store.finish(claim, error)).thenReturn(true);
         worker.poll();
         verify(store).finish(claim, error);
@@ -48,18 +64,18 @@ class WorkerTest {
     @Test
     void doesNotResubmitACompletionRejectedAfterLeaseLoss() {
         Claim claim = claim(Action.SLEEP, 1);
-        when(store.claim(anyString())).thenReturn(Optional.of(claim));
+        when(store.claim(anyString())).thenReturn(Optional.of(claim)).thenReturn(Optional.empty());
         when(store.finish(claim, null)).thenReturn(false);
         worker.poll();
         verify(store).finish(claim, null);
-        verify(store).claim(anyString());
+        verify(store, times(2)).claim(anyString());
         verifyNoMoreInteractions(store);
     }
 
     @Test
     void preservesInterruptAndLeavesLeasedAttemptForRecovery() {
         Claim claim = claim(Action.SLEEP, 1);
-        when(store.claim(anyString())).thenReturn(Optional.of(claim));
+        when(store.claim(anyString())).thenReturn(Optional.of(claim)).thenReturn(Optional.empty());
         Thread.currentThread().interrupt();
         try {
             worker.poll();
@@ -71,13 +87,79 @@ class WorkerTest {
     }
 
     @Test
-    void propagatesPersistenceFailureWithoutReexecutingAction() {
-        Claim claim = claim(Action.SLEEP, 1);
-        when(store.claim(anyString())).thenReturn(Optional.of(claim));
-        when(store.finish(claim, null)).thenThrow(new IllegalStateException("database unavailable"));
-        assertThatThrownBy(worker::poll).isInstanceOf(IllegalStateException.class)
-                .hasMessage("database unavailable");
-        verify(store).finish(claim, null);
+    void completionFailureReleasesCapacityWithoutReexecutingAction() {
+        Claim first = claim(Action.SLEEP, 1);
+        Claim second = claim(Action.SLEEP, 1);
+        when(store.claim(anyString())).thenReturn(Optional.of(first))
+                .thenReturn(Optional.of(second)).thenReturn(Optional.empty());
+        when(store.finish(first, null)).thenThrow(new IllegalStateException("database unavailable"));
+        worker.poll();
+        verify(store).finish(first, null);
+        verify(store).finish(second, null);
+    }
+
+    @Test
+    void claimFailureReleasesCapacityForTheNextPoll() {
+        Claim next = claim(Action.SLEEP, 1);
+        when(store.claim(anyString())).thenThrow(new IllegalStateException("database unavailable"))
+                .thenReturn(Optional.of(next)).thenReturn(Optional.empty());
+        assertThatThrownBy(worker::poll).hasMessage("database unavailable");
+        worker.poll();
+        verify(store).finish(next, null);
+    }
+
+    @Test
+    void rejectedSubmissionReleasesCapacityAndLeavesAttemptForLeaseRecovery() {
+        Claim rejected = claim(Action.SLEEP, 1);
+        Claim next = claim(Action.SLEEP, 1);
+        when(store.claim(anyString())).thenReturn(Optional.of(rejected))
+                .thenReturn(Optional.of(next)).thenReturn(Optional.empty());
+        doThrow(new RejectedExecutionException("executor stopped")).doAnswer(invocation -> {
+            invocation.getArgument(0, Runnable.class).run();
+            return null;
+        }).when(executor).execute(any(Runnable.class));
+
+        assertThatThrownBy(worker::poll).isInstanceOf(RejectedExecutionException.class);
+        worker.poll();
+        verify(store, never()).finish(eq(rejected), nullable(String.class));
+        verify(store).finish(next, null);
+    }
+
+    @Test
+    void dispatchesMultipleVirtualThreadsAndStopsClaimingWhenFull() throws InterruptedException {
+        Claim first = claim(Action.SLEEP, 1);
+        Claim second = claim(Action.SLEEP, 1);
+        CountDownLatch bothExecuting = new CountDownLatch(2);
+        CountDownLatch release = new CountDownLatch(1);
+        var threads = java.util.concurrent.ConcurrentHashMap.<Thread>newKeySet();
+        when(store.claim(anyString())).thenReturn(Optional.of(first))
+                .thenReturn(Optional.of(second)).thenReturn(Optional.empty());
+        when(store.finish(any(), isNull())).thenAnswer(invocation -> {
+            threads.add(Thread.currentThread());
+            bothExecuting.countDown();
+            return release.await(5, TimeUnit.SECONDS);
+        });
+        Worker concurrent = new Worker(store, 2);
+        try {
+            concurrent.poll();
+            assertThat(bothExecuting.await(5, TimeUnit.SECONDS)).isTrue();
+            concurrent.poll();
+            verify(store, times(2)).claim(anyString());
+            assertThat(threads).hasSize(2).allMatch(Thread::isVirtual);
+        } finally {
+            release.countDown();
+            concurrent.shutdown();
+        }
+    }
+
+    @Test
+    void refusesNonPositiveCapacityAndSkipsClaimsAfterShutdown() {
+        assertThatThrownBy(() -> new Worker(store, 0, executor)).isInstanceOf(IllegalArgumentException.class);
+        worker.shutdown();
+        verify(executor).shutdownNow();
+        when(executor.isShutdown()).thenReturn(true);
+        worker.poll();
+        verifyNoInteractions(store);
     }
 
     private static Claim claim(Action action, int attempt) {

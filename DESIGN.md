@@ -26,7 +26,7 @@ Separate relational step and attempt tables would reduce write amplification and
 
 ## Scaling and operations
 
-Each worker executes one action at a time. More replicas increase capacity until database polling, document writes, or contention dominates. The index keeps terminal runs without leases out of polling. Large DAGs amplify JSON rewrites, so submissions are capped at 100 steps. Attempt history records ownership, timestamps, and failure messages. Operations can correlate those records with worker logs.
+Each worker dispatches a virtual thread per attempt and limits in-flight attempts with a semaphore. Polling reserves capacity before claiming, so committed leases can start executing without an internal backlog. Completion still needs a database connection, and fixed lease time continues to include action execution and result persistence. Capacity and replica count can be tuned until database polling, document writes, or contention dominates. The index keeps terminal runs without leases out of polling. Large DAGs amplify JSON rewrites, so submissions are capped at 100 steps. Attempt history records ownership, timestamps, and failure messages. Operations can correlate those records with worker logs.
 
 ## Observability
 
