@@ -235,8 +235,12 @@ class WorkflowStorePostgresIT {
             WorkflowStore before = original.getBean(WorkflowStore.class);
             runId = before.submit(graph(node("upstream", null), node("downstream", ONE_RETRY, "upstream")));
             assertThat(before.finish(before.claim("original-worker").orElseThrow(), null)).isTrue();
-            completedBeforeRestart = before.get(runId).state().steps().get("upstream").attempts.getFirst();
-            interrupted = before.claim("original-worker").orElseThrow();
+            State persisted = before.get(runId).state();
+            completedBeforeRestart = persisted.steps().get("upstream").attempts.getFirst();
+            interrupted = before.claim("original-worker").orElseThrow(() -> new AssertionError(
+                    "Expected a downstream claim after upstream completion. " + downstreamSnapshot(runId, persisted)));
+            assertThat(interrupted.runId()).isEqualTo(runId);
+            assertThat(interrupted.node().id()).isEqualTo("downstream");
         }
         expireLease(interrupted);
 
@@ -300,6 +304,24 @@ class WorkflowStorePostgresIT {
     private String persistedDocument(UUID id) {
         return jdbc.sql("SELECT document::text FROM workflow_run WHERE id = :id")
                 .param("id", id).query(String.class).single();
+    }
+
+    private String downstreamSnapshot(UUID id, State state) {
+        Node downstream = state.definition().steps().stream()
+                .filter(node -> node.id().equals("downstream")).findFirst().orElseThrow();
+        return jdbc.sql("""
+                SELECT status, next_check, next_check <= statement_timestamp() AS due,
+                       statement_timestamp() AS statement_time,
+                       clock_timestamp() AS clock_time
+                FROM workflow_run WHERE id = :id
+                """).param("id", id).query((rs, row) -> """
+                run=%s, before claim: upstream=%s, downstream=%s, downstream.availableAt=%s, dependency ready=%s
+                after empty claim: status=%s, next_check=%s, statement_timestamp()=%s, clock_timestamp()=%s, due=%s
+                """.formatted(id, state.steps().get("upstream").status,
+                        state.steps().get(downstream.id()).status, state.steps().get(downstream.id()).availableAt,
+                        state.ready(downstream), rs.getString("status"),
+                        rs.getString("next_check"), rs.getString("statement_time"), rs.getString("clock_time"),
+                        rs.getString("due"))).optional().orElse("Workflow row missing after claim for run " + id);
     }
 
     private void assertCompletedOnce(UUID id, int count) {
