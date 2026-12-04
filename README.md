@@ -1,0 +1,62 @@
+# Distributed workflow engine
+
+The Spring Boot API accepts JSON workflow DAGs. Two worker processes execute steps against shared PostgreSQL state.
+
+## Quick start
+
+Run `docker compose up --build -d` from the project root. The API listens at `http://localhost:8080`. Use `docker compose logs -f api worker-1 worker-2` to follow startup. PostgreSQL initializes the schema on first startup and stores data in the named volume. To build the JAR separately, run `mvn package` with JDK 21. Use `mvn -v` to check which JDK Maven uses.
+
+## Architecture
+
+```mermaid
+flowchart LR
+  Client --> API[Spring Boot API]
+  API --> DB[(PostgreSQL)]
+  W1[Worker 1] --> DB
+  W2[Worker 2] --> DB
+```
+
+A worker briefly locks a due workflow to claim an eligible step. It commits the lease before executing the action and records the result in a separate transaction. Independent branches can execute on different workers.
+
+## Usage
+
+```sh
+curl -i -H "Content-Type: application/json" --data-binary @examples/parallel.json http://localhost:8080/workflows
+curl http://localhost:8080/workflows
+```
+
+On Windows PowerShell, use `curl.exe`. Replace `{id}` below with the ID in the submission response.
+
+| Method | Path | Result |
+| --- | --- | --- |
+| POST | `/workflows` | Create a run and return its ID and Location |
+| GET | `/workflows?limit=50&offset=0` | List run summaries, newest first |
+| GET | `/workflows/{id}` | Definition, run status, and step histories |
+| GET | `/workflows/{id}/steps/{stepId}` | Step status and attempts |
+| POST | `/workflows/{id}/retry` | Create a fresh run from a failed run |
+
+Omitting a step's retry policy gives it one attempt. The policy accepts `maxRetries`, `initialDelayMs`, and `strategy` (`FIXED` or `EXPONENTIAL`). The demo actions are `SLEEP`, `FAIL_FIRST`, and `ALWAYS_FAIL`. All accept a duration in `input.durationMs` up to 10000. `FAIL_FIRST` also accepts `input.failures`, which defaults to one. The API returns 400 for invalid definitions, 404 for unknown run or step IDs, and 409 for retrying a run outside `FAILED`.
+
+## Verification
+
+Run `mvn test` with Java 21 for DAG, state transition, HTTP contract, worker, and persistence adapter unit tests. These run without Docker. The persistence adapter tests mock JDBC and exercise serialization, retry lineage, and lease checks. Use the workflow checks below to exercise PostgreSQL and the workers together.
+
+### Local traces and logs
+
+Start the optional observability stack with:
+
+```sh
+docker compose -f docker-compose.yml -f compose.observability.yml up --build -d
+```
+
+Submit a sample workflow and copy the returned run ID. In Zipkin at `http://localhost:9411`, search for the tag `workflow.run.id=<id>`. The `workflow.start` span records submission and is the parent of each attempt span, including retries. Its W3C trace context is stored with the run, so workers can restore it after polling PostgreSQL. The root span measures submission, while the timestamps of its children show execution and parallel overlap. This profile exports workflow spans only, each with the workflow ID tag.
+
+In Grafana at `http://localhost:3000`, open **Explore**, choose **Workflow logs**, and query `{service_name=~"workflow-.+"} |= "workflowId=<id>"`. Expand an attempt log to see its `traceId`, `spanId`, `workflowId`, `stepId`, and `attempt`, then click **Open in Zipkin**. Run `powershell -File test/observability.ps1` to verify correlation with the parallel example. Use `docker compose logs db` for PostgreSQL server logs. Zipkin keeps traces in memory, while Loki stores logs in a named volume.
+
+### Workflow checks
+
+Run `powershell -File test/smoke.ps1` after the API and both workers start. It checks sequential dependency ordering, overlapping branches on different workers, retry counts, failure propagation, and manual retry lineage.
+
+For worker loss, submit `examples/recovery.json`. While its first attempt is running, map the hostname portion of `workerId` to a container using `docker compose ps` and `docker inspect`, then kill that worker with `docker compose kill <service>`. The surviving worker should record a lease expiry and complete the second attempt. Restart the stopped worker with `docker compose start <service>`.
+
+For partition recovery, disconnect the executing worker from the Compose network before it finishes using `docker network disconnect <network> <container>`. Reconnect it with `docker network connect <network> <container>` after the other worker recovers the run. Check that the expired attempt has an error and the second attempt completed. For persistence, bring the stack down and up again without removing volumes, then query the same run ID.

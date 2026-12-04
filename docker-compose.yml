@@ -1,0 +1,45 @@
+x-app: &app
+  image: takehome-workflow:local
+  build: .
+  depends_on:
+    db:
+      condition: service_healthy
+x-db: &database
+  SPRING_DATASOURCE_URL: jdbc:postgresql://db:5432/workflow?connectTimeout=3&socketTimeout=5
+  SPRING_DATASOURCE_USERNAME: workflow
+  SPRING_DATASOURCE_PASSWORD: workflow
+services:
+  db:
+    image: postgres:16
+    environment:
+      POSTGRES_DB: workflow
+      POSTGRES_USER: workflow
+      POSTGRES_PASSWORD: workflow
+    volumes:
+      - workflow-data:/var/lib/postgresql/data
+      - ./src/main/resources/schema.sql:/docker-entrypoint-initdb.d/01-schema.sql:ro
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "workflow", "-d", "workflow"]
+      interval: 2s
+      timeout: 2s
+      retries: 30
+    ports:
+      - "127.0.0.1:5432:5432"
+
+  api:
+    <<: *app
+    environment:
+      <<: *database
+      SPRING_PROFILES_ACTIVE: api
+    ports: ["127.0.0.1:8080:8080"]
+  worker-1:
+    <<: *app
+    environment: &worker
+      <<: *database
+      SPRING_PROFILES_ACTIVE: worker
+      SPRING_MAIN_WEB_APPLICATION_TYPE: none
+  worker-2:
+    <<: *app
+    environment: *worker
+volumes:
+  workflow-data:

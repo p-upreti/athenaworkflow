@@ -1,0 +1,10 @@
+{
+  "name": "Fan out and join",
+  "steps": [
+    {"id": "fetch", "action": "SLEEP"},
+    {"id": "process", "action": "SLEEP", "input": {"durationMs": 2000}, "dependsOn": ["fetch"]},
+    {"id": "validate", "action": "SLEEP", "input": {"durationMs": 2000}, "dependsOn": ["fetch"]},
+    {"id": "aggregate", "action": "SLEEP", "dependsOn": ["process", "validate"]},
+    {"id": "publish", "action": "SLEEP", "dependsOn": ["aggregate"]}
+  ]
+}

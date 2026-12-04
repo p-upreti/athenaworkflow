@@ -1,0 +1,7 @@
+{
+  "name": "Sequential",
+  "steps": [
+    {"id": "fetch", "action": "SLEEP", "input": {"durationMs": 200}},
+    {"id": "publish", "action": "SLEEP", "dependsOn": ["fetch"]}
+  ]
+}

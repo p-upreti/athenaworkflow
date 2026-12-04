@@ -1,0 +1,60 @@
+x-monitored: &monitored
+  image: takehome-workflow:monitored
+  build:
+    target: monitored
+
+x-otel: &otel
+  JAVA_TOOL_OPTIONS: -javaagent:/app/otel-agent.jar
+  OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4318
+  OTEL_EXPORTER_OTLP_PROTOCOL: http/protobuf
+  OTEL_TRACES_EXPORTER: otlp
+  OTEL_LOGS_EXPORTER: otlp
+  OTEL_METRICS_EXPORTER: none
+  OTEL_INSTRUMENTATION_LOGBACK_APPENDER_ENABLED: "true"
+  OTEL_INSTRUMENTATION_COMMON_DEFAULT_ENABLED: "false"
+  OTEL_INSTRUMENTATION_OPENTELEMETRY_API_ENABLED: "true"
+
+services:
+  api:
+    <<: *monitored
+    environment:
+      <<: *otel
+      OTEL_SERVICE_NAME: workflow-api
+  worker-1:
+    <<: *monitored
+    environment:
+      <<: *otel
+      OTEL_SERVICE_NAME: workflow-worker-1
+  worker-2:
+    <<: *monitored
+    environment:
+      <<: *otel
+      OTEL_SERVICE_NAME: workflow-worker-2
+  otel-collector:
+    image: otel/opentelemetry-collector-contrib:0.120.0
+    volumes:
+      - ./observability/collector.yml:/etc/otelcol-contrib/config.yaml:ro
+    depends_on:
+      - zipkin
+      - loki
+  zipkin:
+    image: openzipkin/zipkin:3.6.1
+    ports: ["127.0.0.1:9411:9411"]
+  loki:
+    image: grafana/loki:3.5.12
+    command: -config.file=/etc/loki/local-config.yaml
+    volumes:
+      - loki-data:/tmp/loki
+  grafana:
+    image: grafana/grafana:12.3.0
+    ports: ["127.0.0.1:3000:3000"]
+    environment:
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
+    volumes:
+      - ./observability/datasources.yml:/etc/grafana/provisioning/datasources/workflow.yml:ro
+    depends_on:
+      - loki
+
+volumes:
+  loki-data:

@@ -1,0 +1,7 @@
+{
+  "name": "Lease recovery",
+  "steps": [
+    {"id": "task", "action": "SLEEP", "input": {"durationMs": 10000},
+     "retry": {"maxRetries": 1, "initialDelayMs": 100, "strategy": "FIXED"}}
+  ]
+}

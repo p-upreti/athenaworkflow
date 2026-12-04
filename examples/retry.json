@@ -1,0 +1,10 @@
+{
+  "name": "Recovery and exhaustion",
+  "steps": [
+    {"id": "transient", "action": "FAIL_FIRST", "input": {"failures": 2},
+     "retry": {"maxRetries": 2, "initialDelayMs": 250, "strategy": "EXPONENTIAL"}},
+    {"id": "permanent", "action": "ALWAYS_FAIL", "dependsOn": ["transient"],
+     "retry": {"maxRetries": 1, "initialDelayMs": 250, "strategy": "FIXED"}},
+    {"id": "blocked", "action": "SLEEP", "dependsOn": ["permanent"]}
+  ]
+}
