@@ -43,9 +43,18 @@ Omitting a step's retry policy gives it one attempt. The policy accepts `maxRetr
 
 ## Verification
 
-With the Compose stack running, run `mvn -Pintegration verify` to submit the parallel demo automatically, print its run ID, and verify branch overlap, dependency ordering, and the enrichment retry. Use `-Dworkflow.api.url=http://127.0.0.1:8080` to override the API address if needed. The regular Maven test phase runs without the stack.
+| Command | Requirements | Coverage |
+| --- | --- | --- |
+| `mvn test` | Java 21 | DAG validation, state and retry rules, HTTP contracts, mocked JDBC adapter, worker capacity and shutdown, trace context |
+| `mvn -Ppostgres-integration verify` | Java 21 and a running Docker daemon | Real PostgreSQL 16 claim contention, `SKIP LOCKED`, concurrent JSONB completion and join, expired lease recovery, stale-token rejection, retry exhaustion, bounded worker drain, and context restart |
+| `mvn -Pintegration verify` | Running Compose stack | HTTP submission of the parallel demo, branch overlap, dependency ordering, and enrichment retry. Prints the run ID. |
+| `powershell -File test/smoke.ps1` | Running Compose stack | Sequential and parallel execution, terminal failure, attempt history, and manual workflow retry |
+| `powershell -File test/observability.ps1` | Running observability stack | Zipkin spans, Loki log correlation, and Grafana trace links |
+| Worker shutdown and failure procedures below | Running Compose stack | Actual container stop, abrupt kill, network partition, and persistence across Compose restart |
 
-Run `mvn test` with Java 21 for DAG, state transition, HTTP contract, worker, and persistence adapter unit tests. These run without Docker. The persistence adapter tests mock JDBC and exercise serialization, retry lineage, and lease checks. Use the workflow checks below to exercise PostgreSQL and the workers together.
+Run the PostgreSQL integration profile separately from the HTTP integration profile. Testcontainers starts its own PostgreSQL 16 container on an ephemeral port and applies the production schema. The suite uses the Spring-managed production store with independent transactions. It advances persisted lease deadlines directly for recovery tests, which avoids waiting for leases in real time. The ordinary Maven test phase runs without contacting Docker. To point the HTTP integration test at another API, set `-Dworkflow.api.url=http://127.0.0.1:8080`.
+
+The HTTP demo verifies overlap and ordering using PostgreSQL wall-clock timestamps. A backward host clock adjustment can make attempt durations or ordering appear incorrect. The PostgreSQL join test also verifies ordering directly by checking that the join cannot be claimed before all branches complete.
 
 ### Local traces and logs
 
