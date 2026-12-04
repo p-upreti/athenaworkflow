@@ -27,6 +27,8 @@ curl -i -H "Content-Type: application/json" --data-binary @examples/parallel.jso
 curl http://localhost:8080/workflows
 ```
 
+The parallel demo takes about 18 seconds with the default worker settings. In Zipkin, look for the three branches after `fetch`, two `enrich` attempts separated by a 1.5-second backoff, and two publishing prerequisites running after `aggregate`. All actions simulate work, and the run ends successfully.
+
 On Windows PowerShell, use `curl.exe`. Replace `{id}` below with the ID in the submission response.
 
 | Method | Path | Result |
@@ -40,6 +42,8 @@ On Windows PowerShell, use `curl.exe`. Replace `{id}` below with the ID in the s
 Omitting a step's retry policy gives it one attempt. The policy accepts `maxRetries`, `initialDelayMs`, and `strategy` (`FIXED` or `EXPONENTIAL`). The demo actions are `SLEEP`, `FAIL_FIRST`, and `ALWAYS_FAIL`. All accept a duration in `input.durationMs` up to 10000. `FAIL_FIRST` also accepts `input.failures`, which defaults to one. The API returns 400 for invalid definitions, 404 for unknown run or step IDs, and 409 for retrying a run outside `FAILED`.
 
 ## Verification
+
+With the Compose stack running, run `mvn -Pintegration verify` to submit the parallel demo automatically, print its run ID, and verify branch overlap, dependency ordering, and the enrichment retry. Use `-Dworkflow.api.url=http://127.0.0.1:8080` to override the API address if needed. The regular Maven test phase runs without the stack.
 
 Run `mvn test` with Java 21 for DAG, state transition, HTTP contract, worker, and persistence adapter unit tests. These run without Docker. The persistence adapter tests mock JDBC and exercise serialization, retry lineage, and lease checks. Use the workflow checks below to exercise PostgreSQL and the workers together.
 

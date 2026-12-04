@@ -31,14 +31,22 @@ Assert ([datetimeoffset]$run.steps.publish.attempts[0].startedAt -ge
 $run = Wait-Run (Submit 'parallel').id 'COMPLETED'
 $process = $run.steps.process.attempts[0]
 $validate = $run.steps.validate.attempts[0]
-$join = $run.steps.aggregate.attempts[0]
 if ($RequireDistinctWorkers) {
     Assert ($process.workerId -ne $validate.workerId) 'Branches ran on the same worker'
 }
 Assert (([datetimeoffset]$process.startedAt -lt [datetimeoffset]$validate.endedAt) -and
     ([datetimeoffset]$validate.startedAt -lt [datetimeoffset]$process.endedAt)) 'Branches did not overlap'
-Assert (([datetimeoffset]$join.startedAt -ge [datetimeoffset]$process.endedAt) -and
-    ([datetimeoffset]$join.startedAt -ge [datetimeoffset]$validate.endedAt)) 'Join started early'
+foreach ($step in $run.definition.steps) {
+    $started = [datetimeoffset]$run.steps.PSObject.Properties[$step.id].Value.attempts[0].startedAt
+    foreach ($dependency in $step.dependsOn) {
+        $attempts = $run.steps.PSObject.Properties[$dependency].Value.attempts
+        Assert ($started -ge [datetimeoffset]$attempts[-1].endedAt) "$($step.id) started before $dependency finished"
+    }
+}
+$enrich = $run.steps.enrich.attempts
+Assert ($enrich.Count -eq 2 -and $enrich[0].status -eq 'FAILED' -and
+    $enrich[1].status -eq 'COMPLETED') 'Enrichment did not recover on retry'
+Assert ([datetimeoffset]$enrich[1].startedAt -ge ([datetimeoffset]$enrich[0].endedAt).AddMilliseconds(1500)) 'Enrichment retried before backoff elapsed'
 
 $run = Wait-Run (Submit 'retry').id 'FAILED'
 Assert ($run.steps.transient.attempts.Count -eq 3) 'Incorrect transient retry count'

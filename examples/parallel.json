@@ -1,10 +1,22 @@
 {
-  "name": "Fan out and join",
+  "name": "Data pipeline with parallel checks and retry",
   "steps": [
-    {"id": "fetch", "action": "SLEEP"},
-    {"id": "process", "action": "SLEEP", "input": {"durationMs": 2000}, "dependsOn": ["fetch"]},
-    {"id": "validate", "action": "SLEEP", "input": {"durationMs": 2000}, "dependsOn": ["fetch"]},
-    {"id": "aggregate", "action": "SLEEP", "dependsOn": ["process", "validate"]},
-    {"id": "publish", "action": "SLEEP", "dependsOn": ["aggregate"]}
+    {"id": "fetch", "action": "SLEEP", "input": {"durationMs": 1500}},
+    {"id": "process", "action": "SLEEP", "input": {"durationMs": 3500}, "dependsOn": ["fetch"]},
+    {"id": "validate", "action": "SLEEP", "input": {"durationMs": 4500}, "dependsOn": ["fetch"]},
+    {"id": "load-reference-data", "action": "SLEEP", "input": {"durationMs": 2500}, "dependsOn": ["fetch"]},
+    {
+      "id": "enrich",
+      "action": "FAIL_FIRST",
+      "input": {"durationMs": 2000, "failures": 1},
+      "dependsOn": ["process", "load-reference-data"],
+      "retry": {"maxRetries": 1, "initialDelayMs": 1500, "strategy": "EXPONENTIAL"}
+    },
+    {"id": "check-quality", "action": "SLEEP", "input": {"durationMs": 2000}, "dependsOn": ["process", "validate"]},
+    {"id": "aggregate", "action": "SLEEP", "input": {"durationMs": 2000}, "dependsOn": ["enrich", "check-quality"]},
+    {"id": "build-report", "action": "SLEEP", "input": {"durationMs": 2500}, "dependsOn": ["aggregate"]},
+    {"id": "prepare-index", "action": "SLEEP", "input": {"durationMs": 3000}, "dependsOn": ["aggregate"]},
+    {"id": "publish", "action": "SLEEP", "input": {"durationMs": 1000}, "dependsOn": ["build-report", "prepare-index"]},
+    {"id": "verify-publication", "action": "SLEEP", "input": {"durationMs": 1500}, "dependsOn": ["publish"]}
   ]
 }
