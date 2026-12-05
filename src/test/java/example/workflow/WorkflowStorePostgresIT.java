@@ -101,6 +101,7 @@ class WorkflowStorePostgresIT {
             }));
             try {
                 assertThat(locked.await(5, TimeUnit.SECONDS)).isTrue();
+                // Require the other claim to finish before releasing the oldest row.
                 var claimant = workers.submit(() -> store.claim("non-blocking-worker").orElseThrow());
                 assertThat(claimant.get(5, TimeUnit.SECONDS).runId()).isEqualTo(other);
                 assertThat(store.get(oldest).state().steps().get("first").attempts).isEmpty();
@@ -269,6 +270,7 @@ class WorkflowStorePostgresIT {
             for (int index = 0; index < count; index++) {
                 int worker = index;
                 futures.add(workers.submit(() -> {
+                    // Synchronize before entering the store so each contender opens its own transaction.
                     ready.await(5, TimeUnit.SECONDS);
                     return operation.apply(worker);
                 }));

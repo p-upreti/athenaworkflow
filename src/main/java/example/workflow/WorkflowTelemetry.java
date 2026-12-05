@@ -10,7 +10,13 @@ import java.util.HashMap;
 import java.util.Map;
 import java.util.UUID;
 import org.slf4j.spi.LoggingEventBuilder;
-
+/**
+ * Propagates OpenTelemetry trace context across asynchronous
+ * workflow execution and independent worker processes.
+ *
+ * The workflow stores the submission trace context so each
+ * execution attempt can create a child span in the same trace.
+ */
 final class WorkflowTelemetry {
     private static final W3CTraceContextPropagator PROPAGATOR = W3CTraceContextPropagator.getInstance();
     private static final TextMapGetter<Map<String, String>> GETTER = new TextMapGetter<>() {
@@ -36,6 +42,7 @@ final class WorkflowTelemetry {
         return Map.copyOf(headers);
     }
 
+    /** Restores the persisted remote parent without inheriting the worker thread's ambient context. */
     static Context restore(Map<String, String> headers) {
         return headers == null ? Context.root() : PROPAGATOR.extract(Context.root(), headers, GETTER);
     }

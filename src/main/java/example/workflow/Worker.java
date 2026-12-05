@@ -24,6 +24,7 @@ import org.springframework.context.SmartLifecycle;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
+
 @Profile("worker")
 @Component
 class Worker implements SmartLifecycle {
@@ -55,10 +56,22 @@ class Worker implements SmartLifecycle {
         this.capacity = new Semaphore(maxConcurrentExecutions);
         this.shutdownTimeout = shutdownTimeout;
     }
-
+    /**
+     * Polls for eligible workflow steps and executes each attempt
+     * on a virtual thread.
+     *
+     * A semaphore bounds concurrent execution and protects shared
+     * resources such as database connections and downstream services.
+     * Spring lifecycle callbacks coordinate graceful shutdown.
+     */
     @Scheduled(fixedDelay = 200)
     void poll() {
+        // Reserve execution capacity before acquiring a lease.
+        // Otherwise, queued work could consume its lease while waiting
+        // for local execution capacity.
         while (running.get() && capacity.tryAcquire()) {
+            // Signal whether a claim was acquired so the poller can decide
+            // whether to dispatch another task while this attempt executes.
             var claimed = new CompletableFuture<Boolean>();
             boolean dispatched = false;
             try {
@@ -83,6 +96,7 @@ class Worker implements SmartLifecycle {
             if (!running.get()) return;
             Claim claim = store.claim(id).orElse(null);
             if (claim != null) {
+                // The store transaction has committed, so polling can continue while the handler runs.
                 claimed.complete(true);
                 execute(claim);
             }
@@ -116,6 +130,7 @@ class Worker implements SmartLifecycle {
         return running.get();
     }
 
+    /** Drains admitted work before Spring destroys the database pool and telemetry SDK. */
     @Override
     public void stop() {
         if (!running.getAndSet(false)) return;
@@ -131,6 +146,7 @@ class Worker implements SmartLifecycle {
                     }
                     return;
                 } catch (InterruptedException ex) {
+                    // Preserve the original drain deadline and restore the caller's interrupt on exit.
                     interrupted = true;
                 }
             }
@@ -165,6 +181,7 @@ class Worker implements SmartLifecycle {
         try {
             Thread.sleep(node.input().path("durationMs").asLong(0));
         } catch (InterruptedException ex) {
+            // Leave the attempt open so another worker can recover it when the lease expires.
             Thread.currentThread().interrupt();
             span.setStatus(StatusCode.ERROR, "Worker interrupted");
             WorkflowTelemetry.log(log.atWarn(), claim.runId(), node.id(), claim.attempt(), "INTERRUPTED");

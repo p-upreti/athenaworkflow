@@ -19,6 +19,7 @@ class TelemetryLifecycle {
 
     TelemetryLifecycle() {
         sdk = AutoConfiguredOpenTelemetrySdk.builder()
+                // Keep exporters alive until Spring finishes draining workers.
                 .disableShutdownHook()
                 .setResultAsGlobal()
                 .build()

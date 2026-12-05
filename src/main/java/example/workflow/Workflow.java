@@ -19,6 +19,7 @@ public final class Workflow {
             return Math.min(300_000, initialDelayMs * multiplier);
         }
     }
+    /** History for one execution. A failed attempt may leave its step eligible for retry. */
     public record Attempt(int number, String workerId, Instant startedAt, Instant endedAt,
                           Status status, String error) {}
     record Claim(UUID runId, Node node, int attempt, UUID token, Map<String, String> traceContext) {
@@ -60,6 +61,9 @@ public final class Workflow {
         degrees.forEach((id, degree) -> {
             if (degree == 0) roots.add(id);
         });
+        // Kahn's topological sort removes nodes with no remaining
+        // dependencies. Any unvisited nodes indicate a cycle.
+
         int visited = 0;
         while (!roots.isEmpty()) {
             visited++;
@@ -108,7 +112,14 @@ public final class Workflow {
             return (status == Status.PENDING || status == Status.RETRYING)
                     && node.dependsOn().stream().allMatch(id -> steps.get(id).status == Status.COMPLETED);
         }
-
+        /**
+         * Returns the earliest time at which this workflow needs attention.
+         * This may be an eligible step's availability time or an active
+         * execution lease's expiration time.
+         *
+         * Failed workflows still require lease checks for outstanding attempts.
+         * Returns null when no further scheduling is required.
+         */
         Instant nextCheck() {
             boolean failed = status() == Status.FAILED;
             Instant earliest = null;
@@ -125,12 +136,17 @@ public final class Workflow {
             for (Node node : definition.steps()) {
                 Step step = steps.get(node.id());
                 if (step.status == Status.RUNNING && !step.leaseUntil.isAfter(now)) {
+                    // Treat an expired lease as a failed attempt so worker crashes
+                    // follow the same retry and backoff policy as handler failures.
                     step.finish(node.retry(), now, "Worker lease expired");
                 }
             }
         }
     }
-
+    /**
+     * Mutable execution state for a single workflow step.
+     * The corresponding Node holds the step's configuration.
+     */
     public static final class Step {
         public Status status = Status.PENDING;
         public Instant availableAt;
@@ -139,6 +155,7 @@ public final class Workflow {
         public List<Attempt> attempts = new ArrayList<>();
 
         Claim start(UUID runId, Node node, String worker, Instant now) {
+            // A new token fences off any previous worker still holding a claim for this step.
             token = UUID.randomUUID();
             leaseUntil = now.plusSeconds(15);
             status = Status.RUNNING;
@@ -152,6 +169,8 @@ public final class Workflow {
             status = error == null ? Status.COMPLETED : Status.FAILED;
             attempts.set(attempts.size() - 1, new Attempt(previous.number(), previous.workerId(),
                     previous.startedAt(), now, status, error));
+            // Preserve the failed attempt in execution history even when
+            // the step itself transitions to RETRYING.
             if (error != null && previous.number() <= retry.maxRetries()) {
                 status = Status.RETRYING;
                 availableAt = now.plusMillis(retry.delay(previous.number()));

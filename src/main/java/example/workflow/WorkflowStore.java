@@ -24,6 +24,13 @@ import org.springframework.stereotype.Repository;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.server.ResponseStatusException;
 
+/**
+ * Persists workflow runs and coordinates execution across workers.
+ *
+ * Workers serialize state transitions through PostgreSQL row locks.
+ * Claims and completions use separate transactions, allowing step
+ * handlers to execute concurrently without holding database locks.
+ */
 @Repository
 class WorkflowStore {
     private static final Logger log = LoggerFactory.getLogger(WorkflowStore.class);
@@ -95,7 +102,16 @@ class WorkflowStore {
                         rs.getObject("retry_of", UUID.class), time(rs, "created_at"),
                         Status.valueOf(rs.getString("status")), rs.getString("name"))).list();
     }
-
+    /**
+     * Claims one eligible step from a due workflow.
+     *
+     * SKIP LOCKED allows competing workers to continue processing other
+     * workflows when a run is already being updated. The claim transaction
+     * records the lease and ownership token before execution begins.
+     *
+     * May return empty when the selected workflow only requires
+     * lease recovery or has no immediately eligible steps.
+     */
     @Transactional
     public Optional<Claim> claim(String workerId) {
         Optional<Run> candidate = db.sql("""
@@ -137,12 +153,19 @@ class WorkflowStore {
         }
     }
 
+    /**
+     * Records the attempt outcome and reschedules the run in one transaction.
+     * Returns false if the token or lease is no longer valid when checked under the lock.
+     */
     @Transactional
     public boolean finish(Claim claim, String error) {
         Run run = db.sql("SELECT * FROM workflow_run WHERE id = :id FOR UPDATE")
                 .param("id", claim.runId()).query(this::read).single();
         Instant now = databaseTime();
         Step step = run.state().steps().get(claim.node().id());
+        // A delayed worker may return after its lease has expired or
+        // another worker has claimed a retry. Reject stale completions
+        // to protect the current attempt's state.
         if (step.status != Status.RUNNING || !claim.token().equals(step.token)
                 || !step.leaseUntil.isAfter(now)) return false;
         step.finish(claim.node().retry(), now, error);
@@ -161,7 +184,8 @@ class WorkflowStore {
                 .param("due", due == null ? null : due.atOffset(ZoneOffset.UTC), Types.TIMESTAMP_WITH_TIMEZONE)
                 .param("document", encode(run.state())).update();
     }
-
+    // Sample after locking so time spent waiting for the row counts against the lease.
+    // A shared database clock also avoids differences between worker clocks.
     private Instant databaseTime() {
         return db.sql("SELECT clock_timestamp() AS now").query((rs, index) -> time(rs, "now")).single();
     }
